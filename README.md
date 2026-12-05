@@ -2,7 +2,7 @@
 Find endpoints and possible secrets in JavaScript files
 
 ## Install
-    git clone https://github.com/oguzhan-00/Recon-Jsscan
+    git clone https://github.com/oguzhan-00/Recon-Jsscan.git
     cd jsscan
 
 ## Usage
