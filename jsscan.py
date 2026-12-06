@@ -102,19 +102,25 @@ def main():
             print(f"[!] {source}: {e}", file=sys.stderr)
 
     if as_json:
+        all_secrets = set()
+        for r in results.values():
+            all_secrets.update(r["secrets"])
+        results["_summary"] = {"total_secrets": len(all_secrets)}
         print(json.dumps(results, indent=2))
         return
+    all_secrets = set()
     for source, r in results.items():
         print(f"\n== {source}")
-        for endpoints in r["endpoints"]:
-            print(f"  [endpoint] {endpoints}")
+        for endpoint in r["endpoints"]:
+            print(f"  [endpoint] {endpoint}")
         for name, value in r["secrets"]:
             print(f"  [secret]  {name}: {value}")
+        all_secrets.update(r["secrets"])
+    print(f"\n[+] Toplam secret: {len(all_secrets)}")
 
 if __name__ == "__main__":
     main()
 # bilgilerin nerden geldiğini yazma
-# toplam sızıntı sayısını yazdırma
 # rastgele anahtarları tespit etme
 # sonuc.txt dosyasına yazdırma
 # html sayfasından js dosyalarını bulup devam etme 
