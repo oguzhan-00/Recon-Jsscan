@@ -11,7 +11,7 @@ Find endpoints and possible secrets in JavaScript files
     python jsscan.py -l urls.txt --json > results.json
 
 Secrets are printed unmasked. Do not share or commit your results.
-Results are regex-based and may include false positives.
+Results may include false positives.
 
 ## Disclaimer
 Use only on targets you are authorized to test.
