@@ -8,6 +8,7 @@ import re
 ENDPOINT = re.compile(
     r"""["'`]((?:https?://|wss?://)[^"'`\s<>]+|/[A-Za-z0-9_\-][^"'`\s<>]*)["'`]"""
 )
+
 SECRETS = {
     "AWS Access Key": r"\bAKIA[0-9A-Z]{16}\b",
     "Google API Key": r"\bAIza[0-9A-Za-z_\-]{35}",
