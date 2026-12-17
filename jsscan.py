@@ -1,13 +1,18 @@
 #!/usr/bin/env python
 import os
-import json
-import urllib.request as urllib
 import sys
 import re
+import json
+import math
+import urllib.request
 
 ENDPOINT = re.compile(
     r"""["'`]((?:https?://|wss?://)[^"'`\s<>]+|/[A-Za-z0-9_\-][^"'`\s<>]*)["'`]"""
 )
+
+RANDOM_CANDIDATE = re.compile(r"""["'`]([A-Za-z0-9_\-+=]{20,100})["'`]""")
+
+ENTROPY_THRESHOLD = 4.2
 
 SECRETS = {
     "AWS Access Key": r"\bAKIA[0-9A-Z]{16}\b",
@@ -31,98 +36,272 @@ SECRETS = {
     "Generic Secret": r"""(?i)(?:api_?key|secret|token|passw(?:or)?d)["']?\s*[:=]\s*["']([^"'\s]{8,})["']""",
 }
 
+# 2) KAYNAĞI OKU
+
 def load(source):
-    if source.startswith(("http://", "https://")):
-        req = urllib.Request(source, headers={"User-Agent": "jsscan/1.0"})
-        with urllib.urlopen(req, timeout=10) as response:
-            return response.read().decode("utf-8", errors="replace")
+
+    if source.startswith("http://") or source.startswith("https://"):
+        istek = urllib.request.Request(source, headers={"User-Agent": "jsscan/1.0"})
+        cevap = urllib.request.urlopen(istek, timeout=10)
+        icerik = cevap.read().decode("utf-8", errors="replace")
+        return icerik
+        
     if not os.path.isfile(source):
         raise ValueError(
             "Alert: File not found, check the file path. "
             "If it is an internet address, it must begin with http:// or https://"
         )
-    with open(source, encoding="utf-8", errors="replace") as file:
-        return file.read()
+
+    dosya = open(source, encoding="utf-8", errors="replace")
+    icerik = dosya.read()
+    dosya.close()
+    return icerik
+
+def location(text, pos):
+    satir = text.count("\n", 0, pos) + 1               # öncesindeki \n sayısı + 1
+    onceki_satir_sonu = text.rfind("\n", 0, pos)       
+    sutun = pos - onceki_satir_sonu                   # satır başından uzaklık
+    return str(satir) + ":" + str(sutun)
+
+
+def entropy(s):
+    if len(s) == 0:
+        return 0.0
+
+    sayac = {}
+    for harf in s:
+        if harf in sayac:
+            sayac[harf] = sayac[harf] + 1
+        else:
+            sayac[harf] = 1
+            
+    toplam = 0.0
+    for adet in sayac.values():
+        p = adet / len(s)
+        toplam = toplam - p * math.log2(p)
+    return toplam
+
+
+def looks_random(value):
+    rakam_var = re.search(r"[0-9]", value) is not None
+    harf_var = re.search(r"[A-Za-z]", value) is not None
+    if not (rakam_var and harf_var):
+        return False
+
+    if entropy(value) >= ENTROPY_THRESHOLD:
+        return True
+    return False
+
+
+def add_found(found, key, konum):
+    if key in found:
+        found[key].append(konum)
+    else:
+        found[key] = [konum]
+
+# ---------------------------------------------------------------------
+# 4) anda fonksiyon        
+# ---------------------------------------------------------------------
 
 def scan(text):
-    endpoints = sorted(set(ENDPOINT.findall(text)))
-    secrets = set()
-    for name, pattern in SECRETS.items():
-        for x in re.finditer(pattern, text):
-            value = x.group(1) if x.groups() else x.group(0)
-            secrets.add((name, value))
-    return {"endpoints": endpoints, "secrets": sorted(secrets)}
+    # --- Endpoint'leri bul ---
+    endpoints_found = {}   
+    for eslesme in ENDPOINT.finditer(text):
+        adres = eslesme.group(1)
+        konum = location(text, eslesme.start(1))
+        add_found(endpoints_found, adres, konum)
+
+    # --- Bilinen secret türlerini bul ---
+    secrets_found = {}     #
+    for isim, desen in SECRETS.items():
+        for eslesme in re.finditer(desen, text):
+            if eslesme.groups():
+                grup_no = 1
+            else:
+                grup_no = 0
+            deger = eslesme.group(grup_no)
+            konum = location(text, eslesme.start(grup_no))
+            add_found(secrets_found, (isim, deger), konum)
+
+    bilinen_degerler = []
+    for (isim, deger) in secrets_found.keys():
+        bilinen_degerler.append(deger)
+
+    for eslesme in RANDOM_CANDIDATE.finditer(text):
+        deger = eslesme.group(1)
+
+        # Zaten bilinen bir secret ise atla
+        zaten_var = False
+        for b in bilinen_degerler:
+            if deger in b or b in deger:
+                zaten_var = True
+                break
+        if zaten_var:
+            continue
+
+        # Random ise listeye ekle
+        if looks_random(deger):
+            konum = location(text, eslesme.start(1))
+            add_found(secrets_found, ("High Entropy String", deger), konum)
+
+    # --listeye yap ---
+    endpoint_listesi = []
+    for adres in sorted(endpoints_found.keys()):
+        endpoint_listesi.append({
+            "value": adres,
+            "locations": endpoints_found[adres],
+        })
+
+    secret_listesi = []
+    for key in sorted(secrets_found.keys()):
+        tur = key[0]
+        deger = key[1]
+        secret_listesi.append({
+            "type": tur,
+            "value": deger,
+            "locations": secrets_found[key],
+        })
+
+    return {"endpoints": endpoint_listesi, "secrets": secret_listesi}
 
 HELP = """Usage: python3 jsscan.py source [https://... or C:/User/...]
 
   source             JS URL or file path
   -l, --list FILE    A file where each line is a source
+  -o, --output FILE  Output file (default: sonuc.txt)
   --json             JSON output
   -h, --help         Show this help screen"""
 
+
 def prompt(words):
-  #kullanıcıdan girdileri al
+    # inputu oku
     sources = []
     list_file = None
+    output = "sonuc.txt"    # varsayılan çıktı dosyası
     as_json = False
+
     i = 0
     while i < len(words):
         word = words[i]
-        if word in ("-h", "--help"):
+
+        if word == "-h" or word == "--help":
             print(HELP)
             sys.exit(0)
+
         elif word == "--json":
             as_json = True
-        elif word in ("-l", "--list"):
+
+        elif word == "-l" or word == "--list":
             if i + 1 >= len(words):
                 sys.exit("Error: -l followed by no filename")
             list_file = words[i + 1]
-            i += 1
+            i = i + 1        # dosya isimlerini atla
+
+        elif word == "-o" or word == "--output":
+            if i + 1 >= len(words):
+                sys.exit("Error: -o followed by no filename")
+            output = words[i + 1]
+            i = i + 1          
+
         elif word.startswith("-"):
             sys.exit("Error: unknown option " + word)
+
         else:
-            sources.append(word)
-        i += 1
-    return sources, list_file, as_json
+            sources.append(word)   # tire ile başlamıyorsa kaynak ismidir
+
+        i = i + 1
+
+    return sources, list_file, as_json, output
+
+
+# ---------------------------------------------------------------------
+# 6) ÇIKTIYI YAZI YAPMA
+# ---------------------------------------------------------------------
+
+def fmt_locs(locs):
+    # Konum listesini yazıya çevirir. (5)
+    limit = 5
+    yazi = ", ".join(locs[:limit])
+    if len(locs) > limit:
+        yazi = yazi + " (+" + str(len(locs) - limit) + ")"
+    return yazi
+
+
+def render_text(results):
+    satirlar = []
+    tum_secretlar = set()   # aynı secret'ı iki kez saymamak için
+
+    for source, sonuc in results.items():
+        satirlar.append("")
+        satirlar.append("== " + source)
+
+        for e in sonuc["endpoints"]:
+            satirlar.append("  [endpoint] " + e["value"] + "  @ " + fmt_locs(e["locations"]))
+
+        for s in sonuc["secrets"]:
+            satirlar.append(
+                "  [secret]  " + s["type"] + ": " + s["value"] + "  @ " + fmt_locs(s["locations"])
+            )
+            tum_secretlar.add((s["type"], s["value"]))
+
+    satirlar.append("")
+    satirlar.append("[+] Toplam secret: " + str(len(tum_secretlar)))
+    return "\n".join(satirlar)
+
+
+# ---------------------------------------------------------------------
+# 7) BAŞLANGIÇ
+# ---------------------------------------------------------------------
 
 def main():
-    sources, list_file, as_json = prompt(sys.argv[1:])
+    sources, list_file, as_json, output = prompt(sys.argv[1:])
+
+
     if list_file:
-      if os.path.isfile(list_file):
-          with open(list_file, encoding="utf-8") as f:
-            sources += [line.strip() for line in f if line.strip()]
-      else:
+        if not os.path.isfile(list_file):
             sys.exit("Error: File not found: " + list_file)
-    if not sources:
+        f = open(list_file, encoding="utf-8")
+        for line in f:
+            line = line.strip()
+            if line != "":
+                sources.append(line)
+        f.close()
+
+    if len(sources) == 0:
         sys.exit("Error: Provide at least one resource (help with -h)")
+
+    # Her kaynağı tara
     results = {}
     for source in sources:
         try:
-            results[source] = scan(load(source))
+            icerik = load(source)
+            results[source] = scan(icerik)
         except (OSError, ValueError) as e:
-            print(f"[!] {source}: {e}", file=sys.stderr)
+            # Hata olursa uyar 
+            print("[!] " + source + ": " + str(e), file=sys.stderr)
 
+    # Çıktıyı hazırla
     if as_json:
-        all_secrets = set()
-        for r in results.values():
-            all_secrets.update(r["secrets"])
-        results["_summary"] = {"total_secrets": len(all_secrets)}
-        print(json.dumps(results, indent=2))
-        return
-    all_secrets = set()
-    for source, r in results.items():
-        print(f"\n== {source}")
-        for endpoint in r["endpoints"]:
-            print(f"  [endpoint] {endpoint}")
-        for name, value in r["secrets"]:
-            print(f"  [secret]  {name}: {value}")
-        all_secrets.update(r["secrets"])
-    print(f"\n[+] Toplam secret: {len(all_secrets)}")
+        tum_secretlar = set()
+        for sonuc in results.values():
+            for s in sonuc["secrets"]:
+                tum_secretlar.add((s["type"], s["value"]))
+        results["_summary"] = {"total_secrets": len(tum_secretlar)}
+        out = json.dumps(results, indent=2, ensure_ascii=False)
+    else:
+        out = render_text(results)
+
+    print(out)
+
+    # Dosyaya yaz
+    dosya = open(output, "w", encoding="utf-8")
+    dosya.write(out + "\n")
+    dosya.close()
+    print("\n[+] Sonuçlar yazıldı: " + output, file=sys.stderr)
+
 
 if __name__ == "__main__":
     main()
-# bilgilerin nerden geldiğini yazma
-# rastgele anahtarları tespit etme
-# sonuc.txt dosyasına yazdırma
+
 # html sayfasından js dosyalarını bulup devam etme 
 # endpoint kapsamını genişlet(api/v2/lists/pass gibi)
